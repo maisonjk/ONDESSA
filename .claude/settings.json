@@ -1,0 +1,14 @@
+{
+  "extraKnownMarketplaces": {
+    "app-store-compliance-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "mjmirza/app-store-compliance",
+        "ref": "v2.6.0"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "app-store-compliance@app-store-compliance-marketplace": true
+  }
+}
