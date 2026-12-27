@@ -40,7 +40,7 @@ Signup needs a separate own-risk checkbox, and the accepted version is stored pe
 
 ## Email
 
-Posting, requesting and accepting need a confirmed email. Mail goes through [Resend](https://resend.com): verify your domain there, set `EMAIL_FROM` in `wrangler.toml`, and add `RESEND_API_KEY` as a secret. Without the key, verification links are written to the Worker logs.
+Posting, requesting and accepting need a confirmed email. Mail goes through [Resend](https://resend.com): verify your domain there, set `EMAIL_FROM` in `wrangler.toml`, and add `RESEND_API_KEY` as a secret. Without the key, verification links are written to the Worker logs and no alerts are sent. With it, people are emailed about new and accepted requests, and can turn that off under Me. Unanswered requests expire after 14 days; the sender can try again after 30.
 
 ## Legal pages
 
@@ -48,7 +48,7 @@ Posting, requesting and accepting need a confirmed email. Mail goes through [Res
 
 ## Not built yet (before a public launch)
 
-- Password reset and notification emails.
+- Password reset.
 - Distance search (area is a text match), profile photos, saved items, payments.
 - Appeals workflow and marketplace health by city.
 - A real age check (18+ is self-declared).

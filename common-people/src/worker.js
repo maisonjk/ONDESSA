@@ -16,8 +16,18 @@ const text = (v, max, label, min = 0) => {
   return s;
 };
 // Catches the obvious cases only. Reports and moderators handle the rest.
-const ROMANTIC = /\b(hook(ing)?[- ]?ups?|fwb|friends with benefits|one[- ]night stand|sugar (daddy|mommy|momma|baby)|escort services?|sext(ing)?|send nudes|sexy|are you single|date (me|night)|looking for (a |an )?(date|girlfriend|boyfriend|romance|lover)|cuddle buddy)\b/i;
+const ROMANTIC = /\b(hook(ing)?[- ]?ups?|fwb|friends with benefits|one[- ]night stand|sugar (daddy|mommy|momma|baby)|escort services?|sext(ing)?|send nudes|sexy|are you single|date me|single (girls?|guys?|ladies|women|men)|(cute|hot) (single )?(girls?|guys?|ladies|women|men)|looking for (a |an )?(date|girlfriend|boyfriend|romance|lover)|cuddle buddy)\b/i;
 const platonic = (...parts) => ROMANTIC.test(parts.join(' \n ')) && fail(400, 'Common People is platonic only. Take the romantic or sexual wording out.');
+// Contact details are swapped only through an accepted request.
+const CONTACT = /[\w.+-]+@[\w-]+\.\w{2,}|(?:\d[\s().-]{0,2}){9,}\d|(?:^|\s)@[a-z0-9_.]{3,}|https?:\/\/|www\.|\b(instagram|insta|snapchat|whatsapp|telegram)\s*[:=]/i;
+const noContact = (...parts) => CONTACT.test(parts.join(' \n ')) && fail(400, 'Leave out phone numbers, emails, links and handles. You swap them when a request is accepted.');
+// A fixed list, so "LA" and "Los Angeles" cannot miss each other.
+const AREAS = ['Downtown', 'Echo Park', 'Silver Lake', 'Hollywood', 'West Hollywood', 'Koreatown', 'Santa Monica', 'Venice', 'Culver City', 'Westwood', 'Pasadena', 'Glendale', 'Burbank', 'Long Beach', 'South Bay', 'San Fernando Valley', 'Elsewhere in LA', 'Outside LA'];
+const place = v => { const a = text(v, 60, 'Area'); if (a && !AREAS.includes(a)) fail(400, 'Pick an area from the list'); return a; };
+const words = v => (v || '').slice(0, 80).toLowerCase().split(/\s+/).filter(w => w.length > 1).slice(0, 6);
+// Matches any word; more matching words rank higher. `column` is always a literal from this file.
+const score = (column, list, first) => list.length ? list.map((_, i) => `(instr(lower(${column}), ?${first + i}) > 0)`).join(' + ') : '1';
+const LAPSE = 14 * DAY, RETRY = 30 * DAY;
 const FLIRTING = 'Flirting or romantic approach';
 const tags = v => [...new Set(text(v, 200, 'Interests').toLowerCase().split(',').map(t => t.trim()).filter(Boolean))].slice(0, 10).join(',');
 
@@ -48,15 +58,26 @@ async function sendVerification(env, db, origin, userId, email) {
   ]);
   const link = `${origin}/#/verify/${token}`;
   if (!env.RESEND_API_KEY) return console.log(`Verification link for ${userId}: ${link}`);
+  await mail(env, email, 'Confirm your email for Common People', `Confirm your email:\n\n${link}\n\nThe link works for 24 hours. If you did not sign up, ignore this.`);
+}
+
+async function mail(env, to, subject, body) {
   const res = await fetch(env.EMAIL_API_URL || 'https://api.resend.com/emails', {
     method: 'POST',
     headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ from: env.EMAIL_FROM, to: [email], subject: 'Confirm your email for Common People', text: `Confirm your email:\n\n${link}\n\nThe link works for 24 hours. If you did not sign up, ignore this.` }),
+    body: JSON.stringify({ from: env.EMAIL_FROM, to: [to], subject, text: body }),
   });
   if (!res.ok) console.error('Email send failed', res.status, await res.text());
 }
 
 const confirmed = user => user.verified || fail(403, 'Confirm your email first. The link is in your inbox.');
+// Alerts carry no names, notes or handles: an inbox is not private.
+async function alert(env, db, origin, userId, subject) {
+  const to = await db.prepare('SELECT u.email FROM users u JOIN profiles p ON p.user_id = u.id WHERE u.id = ? AND u.verified = 1 AND p.alerts = 1').bind(userId).first();
+  if (!to || !env.RESEND_API_KEY) return;
+  await mail(env, to.email, subject, `${subject}.\n\nOpen your inbox: ${origin}/#/inbox\n\nTurn these emails off under Me.`).catch(e => console.error(e));
+}
+
 const routes = [];
 const on = (method, path, handler, open = false) => routes.push({ method, re: new RegExp(`^/api${path.replace(/:\w+/g, '([\\w-]+)')}$`), handler, open });
 
@@ -98,6 +119,8 @@ on('POST', '/login', async ({ db, body, ip }) => {
   return json({ ok: true }, 200, await startSession(db, user.id));
 }, true);
 
+on('GET', '/areas', async () => json(AREAS), true);
+
 on('POST', '/verify', async ({ db, body }) => {
   const token = await sha(text(body.token, 64, 'Link', 64));
   const row = await db.prepare('SELECT user_id FROM verifications WHERE token = ? AND expires > ?').bind(token, Date.now()).first() || fail(400, 'That link has expired. Ask for a new one.');
@@ -118,14 +141,15 @@ on('POST', '/logout', async ({ db, token }) => {
 });
 
 on('GET', '/me', async ({ db, user }) => {
-  const profile = await db.prepare('SELECT name, area, about, interests, show_area, discoverable, open_requests FROM profiles WHERE user_id = ?').bind(user.id).first();
+  const profile = await db.prepare('SELECT name, area, about, interests, show_area, discoverable, open_requests, alerts FROM profiles WHERE user_id = ?').bind(user.id).first();
   return json({ ...profile, email: user.email, verified: !!user.verified, admin: !!user.is_admin });
 });
 
 on('PUT', '/me', async ({ db, user, body }) => {
   platonic(body.about, body.interests);
-  await db.prepare('UPDATE profiles SET area = ?, about = ?, interests = ?, show_area = ?, discoverable = ?, open_requests = ? WHERE user_id = ?')
-    .bind(text(body.area, 60, 'Area'), text(body.about, 500, 'About'), tags(body.interests), +!!body.show_area, +!!body.discoverable, +!!body.open_requests, user.id).run();
+  noContact(body.about, body.interests);
+  await db.prepare('UPDATE profiles SET area = ?, about = ?, interests = ?, show_area = ?, discoverable = ?, open_requests = ?, alerts = ? WHERE user_id = ?')
+    .bind(place(body.area), text(body.about, 500, 'About'), tags(body.interests), +!!body.show_area, +!!body.discoverable, +!!body.open_requests, +!!body.alerts, user.id).run();
   return json({ ok: true });
 });
 
@@ -139,14 +163,15 @@ const AD = `SELECT a.id, a.intent, a.title, a.body, a.tags, a.online, CASE WHEN 
   WHERE a.removed = 0 AND u.suspended = 0 AND a.expires > ?2`;
 // instr() rather than LIKE, so % and _ typed by a user are ordinary characters.
 on('GET', '/ads', async ({ db, user, url }) => {
-  const q = (url.searchParams.get('q') || '').slice(0, 80).toLowerCase();
+  const list = words(url.searchParams.get('q'));
   const intent = url.searchParams.get('intent') || '';
-  const area = (url.searchParams.get('area') || '').slice(0, 60).toLowerCase();
+  const area = url.searchParams.get('area') || '';
+  const hits = score("a.title || ' ' || a.body || ' ' || a.tags", list, 5);
   const { results } = await db.prepare(`${AD} AND ${notBlocked('a.user_id')}
     AND (?3 = '' OR a.intent = ?3)
-    AND (?4 = '' OR instr(lower(a.title || ' ' || a.body || ' ' || a.tags), ?4) > 0)
-    AND (?5 = '' OR a.online = 1 OR (p.show_area = 1 AND instr(lower(a.area), ?5) > 0))
-    ORDER BY a.created DESC LIMIT 60`).bind(user.id, Date.now(), intent, q, area).all();
+    AND (?4 = '' OR a.online = 1 OR (p.show_area = 1 AND a.area = ?4))
+    AND (${hits}) > 0
+    ORDER BY (${hits}) DESC, a.created DESC LIMIT 60`).bind(user.id, Date.now(), intent, area, ...list).all();
   return json(results);
 });
 
@@ -156,11 +181,12 @@ on('POST', '/ads', async ({ db, user, body }) => {
   if (n >= 3) fail(429, 'You can have 3 live asks at once');
   await throttle(db, `ad:${user.id}`, 10, DAY);
   platonic(body.title, body.body, body.tags);
+  noContact(body.title, body.body, body.tags);
   if (!['do', 'talk', 'hang'].includes(body.intent)) fail(400, 'Pick Do, Talk or Hang');
   const days = [7, 14, 30].includes(+body.days) ? +body.days : 14;
   const id = random(12);
   await db.prepare('INSERT INTO ads (id, user_id, intent, title, body, tags, area, online, expires, created) VALUES (?,?,?,?,?,?,?,?,?,?)')
-    .bind(id, user.id, body.intent, text(body.title, 120, 'Your sentence', 8), text(body.body, 1000, 'Details'), tags(body.tags), text(body.area, 60, 'Area'), +!!body.online, Date.now() + days * DAY, Date.now()).run();
+    .bind(id, user.id, body.intent, text(body.title, 120, 'Your sentence', 8), text(body.body, 1000, 'Details'), tags(body.tags), place(body.area), +!!body.online, Date.now() + days * DAY, Date.now()).run();
   return json({ id }, 201);
 });
 
@@ -171,22 +197,26 @@ on('DELETE', '/ads/:id', async ({ db, user, params }) => {
 });
 
 on('GET', '/people', async ({ db, user, url }) => {
-  const q = (url.searchParams.get('q') || '').slice(0, 80).toLowerCase();
+  const list = words(url.searchParams.get('q'));
+  const area = url.searchParams.get('area') || '';
+  const hits = score("p.name || ' ' || p.about || ' ' || p.interests", list, 3);
   const { results } = await db.prepare(`SELECT p.user_id, p.name, p.about, p.interests, CASE WHEN p.show_area THEN p.area ELSE '' END area
     FROM profiles p JOIN users u ON u.id = p.user_id
     WHERE p.discoverable = 1 AND u.verified = 1 AND u.suspended = 0 AND p.user_id != ?1 AND ${notBlocked('p.user_id')}
-    AND (?2 = '' OR instr(lower(p.name || ' ' || p.about || ' ' || p.interests), ?2) > 0)
-    ORDER BY u.created DESC LIMIT 60`).bind(user.id, q).all();
+    AND (?2 = '' OR (p.show_area = 1 AND p.area = ?2))
+    AND (${hits}) > 0
+    ORDER BY (${hits}) DESC, u.created DESC LIMIT 60`).bind(user.id, area, ...list).all();
   return json(results);
 });
 
-on('POST', '/requests', async ({ db, user, body }) => {
+on('POST', '/requests', async ({ db, user, body, env, url }) => {
   confirmed(user);
   await throttle(db, `req:${user.id}`, 15, DAY);
   const note = text(body.note, 500, 'A short note', 10);
   const to = text(body.to, 40, 'Recipient', 1);
   if (to === user.id) fail(400, 'That is you');
   platonic(note);
+  noContact(note);
   const contact = text(body.contact, 100, 'How to reach you', 3);
   const target = await db.prepare(`SELECT p.open_requests, p.discoverable FROM profiles p JOIN users u ON u.id = p.user_id WHERE p.user_id = ?2 AND u.suspended = 0 AND ${notBlocked('p.user_id')}`).bind(user.id, to).first();
   if (!target || !target.open_requests) fail(403, 'This person is not taking requests');
@@ -196,6 +226,8 @@ on('POST', '/requests', async ({ db, user, body }) => {
     if (!ad) fail(404, 'That ask has ended');
     adId = ad.id;
   } else if (!target.discoverable) fail(403, 'This person is not taking requests');
+  // Old unanswered or declined requests are cleared after a while. Both look the same to the sender.
+  await db.prepare("DELETE FROM requests WHERE status != 'accepted' AND ((from_id = ?1 AND to_id = ?2 AND created < ?3) OR (from_id = ?2 AND to_id = ?1 AND status = 'pending' AND created < ?4))").bind(user.id, to, Date.now() - RETRY, Date.now() - LAPSE).run();
   try {
     await db.prepare('INSERT INTO requests (id, from_id, to_id, ad_id, note, created, from_contact) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS (SELECT 1 FROM requests WHERE from_id = ?3 AND to_id = ?2)')
       .bind(random(12), user.id, to, adId, note, Date.now(), contact).run().then(r => { if (!r.meta.changes) fail(409, 'They already sent you a request. Check your inbox.'); });
@@ -203,29 +235,36 @@ on('POST', '/requests', async ({ db, user, body }) => {
     if (String(e).includes('UNIQUE')) fail(409, 'You already sent this person a request');
     throw e;
   }
+  await alert(env, db, url.origin, to, 'You have a new request on Common People');
   return json({ ok: true }, 201);
 });
 
-const THREAD = `SELECT r.id, r.note, r.status, r.to_id = ?1 incoming, p.name, p.user_id other, a.title ad, CASE WHEN r.status = 'accepted' THEN CASE WHEN r.from_id = ?1 THEN r.to_contact ELSE r.from_contact END END contact, CASE WHEN r.from_id = ?1 THEN r.met_from ELSE r.met_to END met_me, r.met_from AND r.met_to met_both
+const THREAD = `SELECT r.id, r.note, r.status, r.to_id = ?1 incoming, p.name, p.user_id other, a.title ad, CASE WHEN r.status = 'accepted' THEN CASE WHEN r.from_id = ?1 THEN r.to_contact ELSE r.from_contact END END contact, CASE WHEN r.from_id = ?1 THEN r.met_from ELSE r.met_to END met_me, r.met_from AND r.met_to met_both, r.created
   FROM requests r JOIN profiles p ON p.user_id = CASE WHEN r.from_id = ?1 THEN r.to_id ELSE r.from_id END JOIN users u ON u.id = p.user_id LEFT JOIN ads a ON a.id = r.ad_id
   WHERE (r.from_id = ?1 OR r.to_id = ?1) AND u.suspended = 0 AND ${notBlocked('p.user_id')}`;
 const thread = async (db, user, id) => (await db.prepare(`${THREAD} AND r.id = ?2`).bind(user.id, id).first()) || fail(404, 'Not found');
 
 on('GET', '/requests', async ({ db, user }) => {
   const { results } = await db.prepare(`${THREAD} ORDER BY r.created DESC LIMIT 100`).bind(user.id).all();
-  // A sender is never told they were declined.
-  return json(results.map(r => (!r.incoming && r.status === 'declined' ? { ...r, status: 'pending' } : r)));
+  // A sender is never told they were declined: declined and ignored both end in "lapsed".
+  return json(results.map(({ created, ...r }) => {
+    const old = Date.now() - created > LAPSE;
+    if (!r.incoming && r.status !== 'accepted') return { ...r, status: old ? 'lapsed' : 'pending' };
+    return r.status === 'pending' && old ? { ...r, status: 'lapsed' } : r;
+  }));
 });
 
-on('POST', '/requests/:id/:answer', async ({ db, user, params, body }) => {
+on('POST', '/requests/:id/:answer', async ({ db, user, params, body, env, url }) => {
   const [id, answer] = params;
   if (answer === 'met') return markMet({ db, user, params });
   if (!['accept', 'decline'].includes(answer)) fail(404, 'Not found');
   const t = await thread(db, user, id);
   if (!t.incoming || t.status !== 'pending') fail(403, 'Not allowed');
   if (answer === 'accept') confirmed(user);
+  if (answer === 'accept' && Date.now() - t.created > LAPSE) fail(403, 'This request has expired');
   if (answer === 'accept') await db.prepare("UPDATE requests SET status = 'accepted', to_contact = ? WHERE id = ?").bind(text(body.contact, 100, 'How to reach you', 3), id).run();
   else await db.prepare("UPDATE requests SET status = 'declined', from_contact = '' WHERE id = ?").bind(id).run();
+  if (answer === 'accept') await alert(env, db, url.origin, t.other, 'Your request was accepted on Common People');
   return json({ ok: true });
 });
 

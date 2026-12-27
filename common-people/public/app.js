@@ -1,5 +1,6 @@
 const app = document.getElementById('app'), nav = document.getElementById('nav'), toast = document.getElementById('toast');
-let me = null;
+let me = null, areas = [];
+const areaSelect = (label, value, any) => el('select', { name: 'area', class: 'grow', 'aria-label': label }, el('option', { value: '' }, any), areas.map(a => el('option', { value: a, selected: a === value }, a)));
 
 // All user text goes in as text nodes, never as HTML.
 function el(tag, attrs = {}, ...kids) {
@@ -32,6 +33,8 @@ const flirting = what => el('button', { class: 'link', onclick: run(async e => {
 const block = id => run(async () => { if (confirm('Block this person? You will not see each other again.')) { await api('/block', 'POST', { user: id }); say('Blocked'); location.hash = '#/'; route(); } });
 
 function requestForm(to, ad) {
+  // Say so before they type, not after they press Send.
+  if (!me.verified) return el('p', { class: 'mute' }, 'Confirm your email to send a request.');
   return el('details', {}, el('summary', { class: 'btn', style: null }, 'Send a request'),
     form(async (d, f) => { await api('/requests', 'POST', { to, ad, note: d.note, contact: d.contact }); f.parentElement.replaceWith(el('p', { class: 'pill hang' }, 'Request sent')); },
       field('Why would you be a good match?', 'note', { rows: 3, required: true, minlength: 10, maxlength: 500 }),
@@ -91,7 +94,7 @@ const views = {
       form(async d => { ({ q, intent, area } = d); await load(); },
         el('div', { class: 'row' },
           el('input', { class: 'grow', name: 'q', placeholder: 'Interests or activities', 'aria-label': 'Search' }),
-          el('input', { class: 'grow', name: 'area', placeholder: 'Area, e.g. Pasadena', 'aria-label': 'Area' }),
+          areaSelect('Area', '', 'Any area'),
           el('select', { class: 'grow', name: 'intent', 'aria-label': 'Intent' }, el('option', { value: '' }, 'Any intent'), Object.entries(names).map(([v, n]) => el('option', { value: v }, n))),
           el('button', {}, 'Search'), toggle)),
       list);
@@ -99,13 +102,14 @@ const views = {
   },
   post() {
     app.className = 'narrow';
+    if (!me.verified) return show(el('h1', {}, 'Confirm your email first.'), el('p', {}, 'Open the link we sent you, then come back and post.'));
     show(el('h1', {}, 'Finish the sentence.'),
       form(async d => { await api('/ads', 'POST', d); say('Your ask is live'); location.hash = '#/'; },
         el('label', {}, 'Intent', el('select', { name: 'intent' }, Object.entries(names).map(([v, n]) => el('option', { value: v }, n)))),
         field('Your sentence', 'title', { value: 'I want to ', required: true, minlength: 8, maxlength: 120 }),
         field('Who are you hoping to meet?', 'body', { rows: 4, maxlength: 1000 }),
         field('Interests, comma separated', 'tags', { maxlength: 200 }),
-        field('General area', 'area', { maxlength: 60, value: me.area }),
+        el('label', {}, 'General area', areaSelect('General area', me.area, 'Choose an area')),
         check('Online is fine too', 'online', false),
         el('label', {}, 'Stays live', el('select', { name: 'days' }, [14, 7, 30].map(n => el('option', { value: n }, `${n} days`)))),
         el('button', {}, 'Publish ask')));
@@ -130,7 +134,7 @@ const views = {
           el('button', {}, 'Accept and swap contacts')),
         el('button', { class: 'ghost', onclick: act(r, 'decline') }, 'Decline'),
         safety({ request: r.id })]
-      : el('p', { class: 'mute' }, r.incoming ? 'Declined' : 'Waiting for a reply'),
+      : el('p', { class: 'mute' }, r.status === 'declined' ? 'Declined' : r.status === 'lapsed' ? (r.incoming ? 'Expired' : 'No reply') : 'Waiting for a reply'),
       el('button', { class: 'link', onclick: block(r.other) }, 'Block'));
     show(el('h1', {}, 'Inbox'), rows.length ? rows.map(card) : el('p', {}, 'No requests yet.'));
   },
@@ -140,12 +144,13 @@ const views = {
     show(el('h1', {}, me.name), el('p', { class: 'mute' }, me.email + ' · only you see this'),
       el('div', { class: 'row' }, el('a', { href: '/terms.html' }, 'Terms'), el('a', { href: '/privacy.html' }, 'Privacy'), el('a', { href: '/risk.html' }, 'Risks and rules')),
       form(async d => { await api('/me', 'PUT', d); me = await api('/me'); say('Saved'); },
-        field('General area', 'area', { value: me.area, maxlength: 60 }),
+        el('label', {}, 'General area', areaSelect('General area', me.area, 'Choose an area')),
         field('Interests, comma separated', 'interests', { value: me.interests, maxlength: 200 }),
         field('About you', 'about', { rows: 4, value: me.about, maxlength: 500 }),
         check('Show my area', 'show_area', !!me.show_area),
         check('Show me under People', 'discoverable', !!me.discoverable),
         check('Accept new requests', 'open_requests', !!me.open_requests),
+        check('Email me about requests', 'alerts', !!me.alerts),
         el('button', {}, 'Save profile')),
       me.admin && el('a', { href: '#/admin' }, 'Moderation'),
       el('button', { class: 'ghost', onclick: run(async () => { await api('/logout', 'POST'); me = null; location.hash = '#/join'; }) }, 'Sign out'),
@@ -167,6 +172,7 @@ async function route() {
   app.className = '';
   let [, page = '', id] = location.hash.split('/');
   if (!me && page !== 'join' && page !== 'verify') { try { me = await api('/me'); } catch { page = 'join'; } }
+  if (!areas.length) areas = await api('/areas').catch(() => []);
   const view = views[page || 'discover'] || views.discover;
   nav.hidden = page === 'join' || page === 'verify';
   nav.replaceChildren(...[['', 'Discover'], ['inbox', 'Inbox'], ['post', '+ Post'], ['me', 'Me']].map(([p, label]) => el('a', { href: '#/' + p, 'aria-current': p === page && 'page', onclick: () => { if (location.hash === '#/' + p) route(); } }, label)));
