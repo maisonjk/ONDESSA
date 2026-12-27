@@ -55,6 +55,11 @@ function personCard(p) {
 }
 
 const views = {
+  verify(token) {
+    app.className = 'narrow';
+    // A button, so that mail scanners opening the link do not confirm the address.
+    show(el('h1', {}, 'Confirm your email'), el('button', { onclick: run(async () => { await api('/verify', 'POST', { token }); me = null; say('Email confirmed'); location.hash = '#/'; }) }, 'Confirm'));
+  },
   join() {
     app.className = 'narrow';
     let login = false;
@@ -68,6 +73,8 @@ const views = {
         !login && check("I'm 18 or older, and I won't use this to flirt, date or sell sex", 'adult', false),
         !login && check('I contact and meet people at my own risk. Common People does not run background checks.', 'risk', false),
         !login && el('a', { href: '/risk.html', target: '_blank' }, 'Read the risks and rules'),
+        !login && check('I agree to the Terms and Privacy Policy', 'terms', false),
+        !login && el('div', { class: 'row' }, el('a', { href: '/terms.html', target: '_blank' }, 'Terms'), el('a', { href: '/privacy.html', target: '_blank' }, 'Privacy')),
         el('button', {}, login ? 'Sign in' : 'Create account')),
       el('button', { class: 'link', onclick: () => { login = !login; draw(); } }, login ? 'New here? Create an account' : 'Already joined? Sign in'));
     draw();
@@ -131,6 +138,7 @@ const views = {
     app.className = 'narrow';
     me = await api('/me');
     show(el('h1', {}, me.name), el('p', { class: 'mute' }, me.email + ' · only you see this'),
+      el('div', { class: 'row' }, el('a', { href: '/terms.html' }, 'Terms'), el('a', { href: '/privacy.html' }, 'Privacy'), el('a', { href: '/risk.html' }, 'Risks and rules')),
       form(async d => { await api('/me', 'PUT', d); me = await api('/me'); say('Saved'); },
         field('General area', 'area', { value: me.area, maxlength: 60 }),
         field('Interests, comma separated', 'interests', { value: me.interests, maxlength: 200 }),
@@ -158,11 +166,12 @@ const views = {
 async function route() {
   app.className = '';
   let [, page = '', id] = location.hash.split('/');
-  if (!me && page !== 'join') { try { me = await api('/me'); } catch { page = 'join'; } }
+  if (!me && page !== 'join' && page !== 'verify') { try { me = await api('/me'); } catch { page = 'join'; } }
   const view = views[page || 'discover'] || views.discover;
-  nav.hidden = page === 'join';
-  nav.replaceChildren(...[['', 'Discover'], ['inbox', 'Inbox'], ['post', '+ Post'], ['me', 'Me']].map(([p, label]) => el('a', { href: '#/' + p, 'aria-current': p === page && 'page' }, label)));
+  nav.hidden = page === 'join' || page === 'verify';
+  nav.replaceChildren(...[['', 'Discover'], ['inbox', 'Inbox'], ['post', '+ Post'], ['me', 'Me']].map(([p, label]) => el('a', { href: '#/' + p, 'aria-current': p === page && 'page', onclick: () => { if (location.hash === '#/' + p) route(); } }, label)));
   try { await view(id); } catch (e) { say(e.message); }
+  if (me && !me.verified && !nav.hidden) app.prepend(el('div', { class: 'card' }, el('strong', {}, 'Confirm your email to post or connect.'), el('button', { class: 'ghost', onclick: run(async () => { await api('/verify/resend', 'POST'); say('Sent. Check your inbox.'); }) }, 'Send the link again')));
 }
 addEventListener('hashchange', route);
 route();

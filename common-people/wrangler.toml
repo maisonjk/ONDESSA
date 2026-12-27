@@ -2,6 +2,10 @@ name = "common-people"
 main = "src/worker.js"
 compatibility_date = "2026-01-01"
 
+[vars]
+EMAIL_FROM = "Common People <hello@example.com>" # use a domain you verified in Resend
+# Set the key as a secret, never here: npx wrangler secret put RESEND_API_KEY
+
 [assets]
 directory = "./public"
 

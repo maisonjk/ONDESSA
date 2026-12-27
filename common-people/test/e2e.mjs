@@ -1,6 +1,13 @@
-// Run against `npm run dev` on a fresh local database.
+// Run against `npm run dev:test` on a fresh local database.
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
+import { createServer } from 'node:http';
+// Stand-in for the email provider: keeps the token from each message.
+const mail = {};
+const inbox = createServer((req, res) => {
+  let raw = '';
+  req.on('data', d => (raw += d)).on('end', () => { const m = JSON.parse(raw); mail[m.to[0]] = m.text.match(/verify\/([a-f0-9]{64})/)[1]; res.end('{}'); });
+}).listen(8899);
 const base = process.env.BASE || 'http://localhost:8787';
 const run = Math.random().toString(36).slice(2, 7);
 function client() {
@@ -12,11 +19,20 @@ function client() {
   };
 }
 const [ana, ben, eve] = [client(), client(), client()];
-const join = (c, who) => c('/register', 'POST', { name: `${who}_${run}`, email: `${who}_${run}@example.com`, password: 'long-password-1', adult: true, risk: true });
+const signup = (c, who) => c('/register', 'POST', { name: `${who}_${run}`, email: `${who}_${run}@example.com`, password: 'long-password-1', adult: true, risk: true, terms: true });
+const join = async (c, who) => { const r = await signup(c, who); await c('/verify', 'POST', { token: mail[`${who}_${run}@example.com`] }); return r; };
 let r;
 assert.equal((await ana('/ads')).status, 401, 'signed-out browsing is refused');
 assert.equal((await ana('/register', 'POST', { name: 'kid', email: 'k@example.com', password: 'long-password-1', adult: false })).status, 400, 'age gate');
 assert.equal((await ana('/register', 'POST', { name: 'norisk', email: 'n@example.com', password: 'long-password-1', adult: true })).status, 400, 'risk must be accepted');
+const una = client();
+assert.equal((await signup(una, 'una')).status, 201);
+assert.equal((await una('/ads', 'POST', { intent: 'do', title: 'I want to play chess' })).status, 403, 'unverified cannot post');
+assert.equal((await una('/verify', 'POST', { token: '0'.repeat(64) })).status, 400, 'bad link');
+const link = mail[`una_${run}@example.com`];
+assert.equal((await una('/verify', 'POST', { token: link })).status, 200);
+assert.equal((await una('/verify', 'POST', { token: link })).status, 400, 'link works once');
+assert.equal((await una('/me')).data.verified, true);
 for (const [c, who] of [[ana, 'ana'], [ben, 'ben'], [eve, 'eve']]) assert.equal((await join(c, who)).status, 201);
 assert.equal((await ana('/ads', 'POST', { intent: 'do', title: 'I want to play chess' }, 'https://evil.example')).status, 403, 'cross-site write is refused');
 assert.equal((await ana('/ads', 'POST', { intent: 'hang', title: 'I want to hook up this weekend' })).status, 400, 'romantic ask is refused');
@@ -60,3 +76,4 @@ const queue = (await eve('/admin/reports')).data.reports.filter(x => x.target ==
 for (const q of queue) assert.equal((await eve(`/admin/reports/${q.id}`, 'POST', { action: 'strike', note: 'flirting' })).status, 200);
 assert.equal((await fay('/me')).status, 401, 'third strike suspends');
 console.log('All end-to-end checks passed');
+inbox.close();

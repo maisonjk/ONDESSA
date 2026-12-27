@@ -25,6 +25,7 @@ const tags = v => [...new Set(text(v, 200, 'Interests').toLowerCase().split(',')
 const notBlocked = col => `NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker = ?1 AND b.blocked = ${col}) OR (b.blocked = ?1 AND b.blocker = ${col}))`;
 
 async function throttle(db, key, limit, ms) {
+  await db.prepare('DELETE FROM attempts WHERE created < ?').bind(Date.now() - DAY).run();
   const since = Date.now() - ms;
   const { n } = await db.prepare('SELECT COUNT(*) n FROM attempts WHERE key = ? AND created > ?').bind(key, since).first();
   if (n >= limit) fail(429, 'Too many tries. Wait a while and try again.');
@@ -37,11 +38,29 @@ async function startSession(db, userId) {
   return { 'set-cookie': `s=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${30 * 86400}` };
 }
 
-const RISK_TERMS = '2026-12-27'; // change when public/risk.html changes
+const TERMS = '2026-12-27'; // change when terms.html, privacy.html or risk.html change
+// Without an API key the link goes to the Worker logs, so only the operator can see it.
+async function sendVerification(env, db, origin, userId, email) {
+  const token = random(32);
+  await db.batch([
+    db.prepare('DELETE FROM verifications WHERE user_id = ? OR expires < ?').bind(userId, Date.now()),
+    db.prepare('INSERT INTO verifications VALUES (?, ?, ?)').bind(await sha(token), userId, Date.now() + DAY),
+  ]);
+  const link = `${origin}/#/verify/${token}`;
+  if (!env.RESEND_API_KEY) return console.log(`Verification link for ${userId}: ${link}`);
+  const res = await fetch(env.EMAIL_API_URL || 'https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ from: env.EMAIL_FROM, to: [email], subject: 'Confirm your email for Common People', text: `Confirm your email:\n\n${link}\n\nThe link works for 24 hours. If you did not sign up, ignore this.` }),
+  });
+  if (!res.ok) console.error('Email send failed', res.status, await res.text());
+}
+
+const confirmed = user => user.verified || fail(403, 'Confirm your email first. The link is in your inbox.');
 const routes = [];
 const on = (method, path, handler, open = false) => routes.push({ method, re: new RegExp(`^/api${path.replace(/:\w+/g, '([\\w-]+)')}$`), handler, open });
 
-on('POST', '/register', async ({ db, body, ip }) => {
+on('POST', '/register', async ({ db, body, ip, env, url }) => {
   await throttle(db, `reg:${ip}`, 10, DAY);
   const email = text(body.email, 200, 'Email', 3).toLowerCase();
   if (!/^\S+@\S+\.\S+$/.test(email)) fail(400, 'Enter a valid email');
@@ -50,16 +69,19 @@ on('POST', '/register', async ({ db, body, ip }) => {
   if (typeof body.password !== 'string' || body.password.length < 10 || body.password.length > 200) fail(400, 'Password needs 10 or more characters');
   if (body.adult !== true) fail(400, 'Confirm you are 18 or older and agree to keep it platonic');
   if (body.risk !== true) fail(400, 'Accept that you contact and meet people at your own risk');
+  if (body.terms !== true) fail(400, 'Agree to the Terms and Privacy Policy');
   const id = random(12);
   try {
     await db.batch([
-      db.prepare('INSERT INTO users (id, email, pass, risk_terms, created) VALUES (?, ?, ?, ?, ?)').bind(id, email, await hashPassword(body.password), RISK_TERMS, Date.now()),
+      db.prepare('INSERT INTO users (id, email, pass, risk_terms, created) VALUES (?, ?, ?, ?, ?)').bind(id, email, await hashPassword(body.password), TERMS, Date.now()),
       db.prepare('INSERT INTO profiles (user_id, name) VALUES (?, ?)').bind(id, name),
     ]);
   } catch (e) {
     if (String(e).includes('UNIQUE')) fail(409, 'That email or display name is taken');
     throw e;
   }
+  // A mail outage must not lose the new account. The user can ask for another link.
+  await sendVerification(env, db, url.origin, id, email).catch(e => console.error(e));
   return json({ ok: true }, 201, await startSession(db, id));
 }, true);
 
@@ -76,6 +98,20 @@ on('POST', '/login', async ({ db, body, ip }) => {
   return json({ ok: true }, 200, await startSession(db, user.id));
 }, true);
 
+on('POST', '/verify', async ({ db, body }) => {
+  const token = await sha(text(body.token, 64, 'Link', 64));
+  const row = await db.prepare('SELECT user_id FROM verifications WHERE token = ? AND expires > ?').bind(token, Date.now()).first() || fail(400, 'That link has expired. Ask for a new one.');
+  await db.batch([db.prepare('UPDATE users SET verified = 1 WHERE id = ?').bind(row.user_id), db.prepare('DELETE FROM verifications WHERE token = ?').bind(token)]);
+  return json({ ok: true });
+}, true);
+
+on('POST', '/verify/resend', async ({ db, user, env, url }) => {
+  if (user.verified) return json({ ok: true });
+  await throttle(db, `verify:${user.id}`, 3, 60 * 60e3);
+  await sendVerification(env, db, url.origin, user.id, user.email);
+  return json({ ok: true });
+});
+
 on('POST', '/logout', async ({ db, token }) => {
   await db.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
   return json({ ok: true }, 200, { 'set-cookie': 's=; HttpOnly; Secure; Path=/; Max-Age=0' });
@@ -83,7 +119,7 @@ on('POST', '/logout', async ({ db, token }) => {
 
 on('GET', '/me', async ({ db, user }) => {
   const profile = await db.prepare('SELECT name, area, about, interests, show_area, discoverable, open_requests FROM profiles WHERE user_id = ?').bind(user.id).first();
-  return json({ ...profile, email: user.email, admin: !!user.is_admin });
+  return json({ ...profile, email: user.email, verified: !!user.verified, admin: !!user.is_admin });
 });
 
 on('PUT', '/me', async ({ db, user, body }) => {
@@ -115,6 +151,7 @@ on('GET', '/ads', async ({ db, user, url }) => {
 });
 
 on('POST', '/ads', async ({ db, user, body }) => {
+  confirmed(user);
   const { n } = await db.prepare('SELECT COUNT(*) n FROM ads WHERE user_id = ? AND removed = 0 AND expires > ?').bind(user.id, Date.now()).first();
   if (n >= 3) fail(429, 'You can have 3 live asks at once');
   await throttle(db, `ad:${user.id}`, 10, DAY);
@@ -137,13 +174,14 @@ on('GET', '/people', async ({ db, user, url }) => {
   const q = (url.searchParams.get('q') || '').slice(0, 80).toLowerCase();
   const { results } = await db.prepare(`SELECT p.user_id, p.name, p.about, p.interests, CASE WHEN p.show_area THEN p.area ELSE '' END area
     FROM profiles p JOIN users u ON u.id = p.user_id
-    WHERE p.discoverable = 1 AND u.suspended = 0 AND p.user_id != ?1 AND ${notBlocked('p.user_id')}
+    WHERE p.discoverable = 1 AND u.verified = 1 AND u.suspended = 0 AND p.user_id != ?1 AND ${notBlocked('p.user_id')}
     AND (?2 = '' OR instr(lower(p.name || ' ' || p.about || ' ' || p.interests), ?2) > 0)
     ORDER BY u.created DESC LIMIT 60`).bind(user.id, q).all();
   return json(results);
 });
 
 on('POST', '/requests', async ({ db, user, body }) => {
+  confirmed(user);
   await throttle(db, `req:${user.id}`, 15, DAY);
   const note = text(body.note, 500, 'A short note', 10);
   const to = text(body.to, 40, 'Recipient', 1);
@@ -185,6 +223,7 @@ on('POST', '/requests/:id/:answer', async ({ db, user, params, body }) => {
   if (!['accept', 'decline'].includes(answer)) fail(404, 'Not found');
   const t = await thread(db, user, id);
   if (!t.incoming || t.status !== 'pending') fail(403, 'Not allowed');
+  if (answer === 'accept') confirmed(user);
   if (answer === 'accept') await db.prepare("UPDATE requests SET status = 'accepted', to_contact = ? WHERE id = ?").bind(text(body.contact, 100, 'How to reach you', 3), id).run();
   else await db.prepare("UPDATE requests SET status = 'declined', from_contact = '' WHERE id = ?").bind(id).run();
   return json({ ok: true });
@@ -276,7 +315,7 @@ export default {
         const token = cookie ? await sha(cookie) : null;
         const user = token && await db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires > ? AND u.suspended = 0').bind(token, Date.now()).first();
         if (!route.open && !user) fail(401, 'Sign in first');
-        return await route.handler({ db, body, url, user, token, params: match.slice(1), ip: request.headers.get('cf-connecting-ip') || 'local' });
+        return await route.handler({ env, db, body, url, user, token, params: match.slice(1), ip: request.headers.get('cf-connecting-ip') || 'local' });
       }
       return json({ error: 'Not found' }, 404);
     } catch (e) {

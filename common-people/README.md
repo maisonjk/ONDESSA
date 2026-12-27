@@ -8,7 +8,8 @@ One-to-one, platonic connections. Cloudflare Worker + D1, no framework, no build
 npm install
 npm run db:local   # once, on a fresh database
 npm run dev        # http://localhost:8787
-npm test           # in a second terminal, while dev is running
+npm run dev:test   # for tests: sends mail to a local stand-in
+npm test           # in a second terminal, while dev:test is running
 ```
 
 ## Deploy
@@ -37,11 +38,19 @@ There is no in-app chat. A sender attaches a contact handle to a request, the re
 
 Signup needs a separate own-risk checkbox, and the accepted version is stored per user. `public/risk.html` is a plain-language draft, not a reviewed legal waiver.
 
+## Email
+
+Posting, requesting and accepting need a confirmed email. Mail goes through [Resend](https://resend.com): verify your domain there, set `EMAIL_FROM` in `wrangler.toml`, and add `RESEND_API_KEY` as a secret. Without the key, verification links are written to the Worker logs.
+
+## Legal pages
+
+`public/terms.html`, `public/privacy.html` and `public/risk.html` are drafts. Fill in every `[BRACKET]` and have a lawyer review them before launch.
+
 ## Not built yet (before a public launch)
 
-- Email verification, password reset and email notifications (needs an email provider).
+- Password reset and notification emails.
 - Distance search (area is a text match), profile photos, saved items, payments.
 - Appeals workflow and marketplace health by city.
-- Privacy policy, terms, and legal review of the 18+ check (currently self-declared).
+- A real age check (18+ is self-declared).
 
 Password hashing uses 100,000 PBKDF2 rounds, which can exceed the CPU limit of the Workers free plan.

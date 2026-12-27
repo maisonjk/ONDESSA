@@ -5,6 +5,7 @@
   "scripts": {
     "db:local": "wrangler d1 execute common-people --local --file=schema.sql",
     "dev": "wrangler dev",
+    "dev:test": "wrangler dev --var RESEND_API_KEY:test --var EMAIL_API_URL:http://127.0.0.1:8899",
     "test": "node test/e2e.mjs",
     "deploy": "wrangler deploy"
   },
