@@ -37,6 +37,7 @@ async function startSession(db, userId) {
   return { 'set-cookie': `s=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${30 * 86400}` };
 }
 
+const RISK_TERMS = '2026-12-27'; // change when public/risk.html changes
 const routes = [];
 const on = (method, path, handler, open = false) => routes.push({ method, re: new RegExp(`^/api${path.replace(/:\w+/g, '([\\w-]+)')}$`), handler, open });
 
@@ -48,10 +49,11 @@ on('POST', '/register', async ({ db, body, ip }) => {
   if (!/^[\w.-]+$/.test(name)) fail(400, 'Display name: letters, numbers, . _ - only');
   if (typeof body.password !== 'string' || body.password.length < 10 || body.password.length > 200) fail(400, 'Password needs 10 or more characters');
   if (body.adult !== true) fail(400, 'Confirm you are 18 or older and agree to keep it platonic');
+  if (body.risk !== true) fail(400, 'Accept that you contact and meet people at your own risk');
   const id = random(12);
   try {
     await db.batch([
-      db.prepare('INSERT INTO users (id, email, pass, created) VALUES (?, ?, ?, ?)').bind(id, email, await hashPassword(body.password), Date.now()),
+      db.prepare('INSERT INTO users (id, email, pass, risk_terms, created) VALUES (?, ?, ?, ?, ?)').bind(id, email, await hashPassword(body.password), RISK_TERMS, Date.now()),
       db.prepare('INSERT INTO profiles (user_id, name) VALUES (?, ?)').bind(id, name),
     ]);
   } catch (e) {

@@ -35,6 +35,7 @@ function requestForm(to, ad) {
   return el('details', {}, el('summary', { class: 'btn', style: null }, 'Send a request'),
     form(async (d, f) => { await api('/requests', 'POST', { to, ad, note: d.note }); f.parentElement.replaceWith(el('p', { class: 'pill hang' }, 'Request sent')); },
       field('Why would you be a good match?', 'note', { rows: 3, required: true, minlength: 10, maxlength: 500 }),
+      el('p', { class: 'mute' }, 'You contact people at your own risk. We do not run background checks.'),
       el('button', {}, 'Send')));
 }
 
@@ -64,6 +65,8 @@ const views = {
         field('Email', 'email', { type: 'email', required: true, autocomplete: 'email' }),
         field('Password', 'password', { type: 'password', required: true, minlength: login ? 1 : 10, autocomplete: login ? 'current-password' : 'new-password' }),
         !login && check("I'm 18 or older, and I won't use this to flirt, date or sell sex", 'adult', false),
+        !login && check('I contact and meet people at my own risk. Common People does not run background checks.', 'risk', false),
+        !login && el('a', { href: '/risk.html', target: '_blank' }, 'Read the risks and rules'),
         el('button', {}, login ? 'Sign in' : 'Create account')),
       el('button', { class: 'link', onclick: () => { login = !login; draw(); } }, login ? 'New here? Create an account' : 'Already joined? Sign in'));
     draw();
@@ -106,7 +109,7 @@ const views = {
     show(el('h1', {}, 'Inbox'), rows.length ? rows.map(r => el('article', { class: 'card' },
       el('h2', {}, r.name), r.ad && el('p', { class: 'mute' }, r.ad), el('p', {}, r.note),
       r.status === 'accepted' ? el('a', { href: '#/chat/' + r.id }, 'Open chat')
-        : r.incoming && r.status === 'pending' ? [el('div', { class: 'row' }, el('button', { class: 'ghost grow', onclick: answer(r, 'decline') }, 'Decline'), el('button', { class: 'grow', onclick: answer(r, 'accept') }, 'Accept')),
+        : r.incoming && r.status === 'pending' ? [el('p', { class: 'mute' }, 'Accepting is your choice and at your own risk.'), el('div', { class: 'row' }, el('button', { class: 'ghost grow', onclick: answer(r, 'decline') }, 'Decline'), el('button', { class: 'grow', onclick: answer(r, 'accept') }, 'Accept')),
           el('div', { class: 'row' }, el('button', { class: 'link', onclick: report({ request: r.id }) }, 'Report'), flirting({ request: r.id }), el('button', { class: 'link', onclick: block(r.other) }, 'Block'))]
         : el('p', { class: 'mute' }, r.incoming ? 'Declined' : 'Waiting for a reply'))) : el('p', {}, 'No requests yet.'));
   },

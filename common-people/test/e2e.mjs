@@ -12,10 +12,11 @@ function client() {
   };
 }
 const [ana, ben, eve] = [client(), client(), client()];
-const join = (c, who) => c('/register', 'POST', { name: `${who}_${run}`, email: `${who}_${run}@example.com`, password: 'long-password-1', adult: true });
+const join = (c, who) => c('/register', 'POST', { name: `${who}_${run}`, email: `${who}_${run}@example.com`, password: 'long-password-1', adult: true, risk: true });
 let r;
 assert.equal((await ana('/ads')).status, 401, 'signed-out browsing is refused');
 assert.equal((await ana('/register', 'POST', { name: 'kid', email: 'k@example.com', password: 'long-password-1', adult: false })).status, 400, 'age gate');
+assert.equal((await ana('/register', 'POST', { name: 'norisk', email: 'n@example.com', password: 'long-password-1', adult: true })).status, 400, 'risk must be accepted');
 for (const [c, who] of [[ana, 'ana'], [ben, 'ben'], [eve, 'eve']]) assert.equal((await join(c, who)).status, 201);
 assert.equal((await ana('/ads', 'POST', { intent: 'do', title: 'I want to play chess' }, 'https://evil.example')).status, 403, 'cross-site write is refused');
 assert.equal((await ana('/ads', 'POST', { intent: 'hang', title: 'I want to hook up this weekend' })).status, 400, 'romantic ask is refused');

@@ -29,6 +29,10 @@ npx wrangler d1 execute common-people --remote --command "UPDATE users SET is_ad
 
 Romantic or sexual wording is refused in asks, profiles and request notes (obvious phrases only). Every ask, profile, request and message has a one-tap "This is flirting" report. Those reports go to the top of the queue, and a third strike suspends the account.
 
+## Own risk
+
+Signup needs a separate own-risk checkbox, and the accepted version is stored per user. `public/risk.html` is a plain-language draft, not a reviewed legal waiver.
+
 ## Not built yet (before a public launch)
 
 - Email verification, password reset and email notifications (needs an email provider).
