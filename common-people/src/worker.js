@@ -15,6 +15,10 @@ const text = (v, max, label, min = 0) => {
   if (s.length > max) fail(400, `${label} is too long`);
   return s;
 };
+// Catches the obvious cases only. Reports and moderators handle the rest.
+const ROMANTIC = /\b(hook(ing)?[- ]?ups?|fwb|friends with benefits|one[- ]night stand|sugar (daddy|mommy|momma|baby)|escort services?|sext(ing)?|send nudes|sexy|are you single|date (me|night)|looking for (a |an )?(date|girlfriend|boyfriend|romance|lover)|cuddle buddy)\b/i;
+const platonic = (...parts) => ROMANTIC.test(parts.join(' \n ')) && fail(400, 'Common People is platonic only. Take the romantic or sexual wording out.');
+const FLIRTING = 'Flirting or romantic approach';
 const tags = v => [...new Set(text(v, 200, 'Interests').toLowerCase().split(',').map(t => t.trim()).filter(Boolean))].slice(0, 10).join(',');
 
 // Blocks apply in both directions. `col` is always a literal from this file.
@@ -43,7 +47,7 @@ on('POST', '/register', async ({ db, body, ip }) => {
   const name = text(body.name, 30, 'Display name', 3);
   if (!/^[\w.-]+$/.test(name)) fail(400, 'Display name: letters, numbers, . _ - only');
   if (typeof body.password !== 'string' || body.password.length < 10 || body.password.length > 200) fail(400, 'Password needs 10 or more characters');
-  if (body.adult !== true) fail(400, 'You must be 18 or older');
+  if (body.adult !== true) fail(400, 'Confirm you are 18 or older and agree to keep it platonic');
   const id = random(12);
   try {
     await db.batch([
@@ -81,6 +85,7 @@ on('GET', '/me', async ({ db, user }) => {
 });
 
 on('PUT', '/me', async ({ db, user, body }) => {
+  platonic(body.about, body.interests);
   await db.prepare('UPDATE profiles SET area = ?, about = ?, interests = ?, show_area = ?, discoverable = ?, open_requests = ? WHERE user_id = ?')
     .bind(text(body.area, 60, 'Area'), text(body.about, 500, 'About'), tags(body.interests), +!!body.show_area, +!!body.discoverable, +!!body.open_requests, user.id).run();
   return json({ ok: true });
@@ -111,6 +116,7 @@ on('POST', '/ads', async ({ db, user, body }) => {
   const { n } = await db.prepare('SELECT COUNT(*) n FROM ads WHERE user_id = ? AND removed = 0 AND expires > ?').bind(user.id, Date.now()).first();
   if (n >= 3) fail(429, 'You can have 3 live asks at once');
   await throttle(db, `ad:${user.id}`, 10, DAY);
+  platonic(body.title, body.body, body.tags);
   if (!['do', 'talk', 'hang'].includes(body.intent)) fail(400, 'Pick Do, Talk or Hang');
   const days = [7, 14, 30].includes(+body.days) ? +body.days : 14;
   const id = random(12);
@@ -140,6 +146,7 @@ on('POST', '/requests', async ({ db, user, body }) => {
   const note = text(body.note, 500, 'A short note', 10);
   const to = text(body.to, 40, 'Recipient', 1);
   if (to === user.id) fail(400, 'That is you');
+  platonic(note);
   const target = await db.prepare(`SELECT p.open_requests, p.discoverable FROM profiles p JOIN users u ON u.id = p.user_id WHERE p.user_id = ?2 AND u.suspended = 0 AND ${notBlocked('p.user_id')}`).bind(user.id, to).first();
   if (!target || !target.open_requests) fail(403, 'This person is not taking requests');
   let adId = null;
@@ -234,7 +241,7 @@ const admin = user => user.is_admin || fail(404, 'Not found');
 
 on('GET', '/admin/reports', async ({ db, user }) => {
   admin(user);
-  const { results } = await db.prepare("SELECT r.id, r.reason, r.content, r.ad_id, r.created, p.name target, u.suspended FROM reports r LEFT JOIN profiles p ON p.user_id = r.target LEFT JOIN users u ON u.id = r.target WHERE r.status = 'open' ORDER BY r.created LIMIT 100").all();
+  const { results } = await db.prepare("SELECT r.id, r.reason, r.content, r.ad_id, r.created, p.name target, u.suspended, (SELECT COUNT(*) FROM reports x WHERE x.target = r.target AND x.status IN ('strike','remove')) strikes FROM reports r LEFT JOIN profiles p ON p.user_id = r.target LEFT JOIN users u ON u.id = r.target WHERE r.status = 'open' ORDER BY r.reason = ? DESC, r.created LIMIT 100").bind(FLIRTING).all();
   const stats = await db.prepare(`SELECT (SELECT COUNT(*) FROM users) users, (SELECT COUNT(*) FROM ads WHERE removed = 0 AND expires > ?) live_asks,
     (SELECT COUNT(*) FROM requests) requests, (SELECT COUNT(*) FROM requests WHERE status = 'accepted') accepted, (SELECT COUNT(*) FROM requests WHERE met_from AND met_to) connections`).bind(Date.now()).first();
   return json({ reports: results, stats });
@@ -243,7 +250,7 @@ on('GET', '/admin/reports', async ({ db, user }) => {
 on('POST', '/admin/reports/:id', async ({ db, user, params, body }) => {
   admin(user);
   const action = body.action;
-  if (!['dismiss', 'remove', 'suspend'].includes(action)) fail(400, 'Unknown action');
+  if (!['dismiss', 'strike', 'remove', 'suspend'].includes(action)) fail(400, 'Unknown action');
   const note = text(body.note, 500, 'A reason', action === 'dismiss' ? 0 : 3);
   const report = await db.prepare("SELECT * FROM reports WHERE id = ? AND status = 'open'").bind(params[0]).first() || fail(404, 'Not found');
   const work = [
@@ -254,7 +261,9 @@ on('POST', '/admin/reports/:id', async ({ db, user, params, body }) => {
     if (!report.ad_id) fail(400, 'Only asks can be removed. Dismiss or suspend.');
     work.push(db.prepare('UPDATE ads SET removed = 1 WHERE id = ?').bind(report.ad_id));
   }
-  if (action === 'suspend') work.push(db.prepare('UPDATE users SET suspended = 1 WHERE id = ?').bind(report.target), db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(report.target));
+  // A third upheld report suspends the account.
+  const { n } = await db.prepare("SELECT COUNT(*) n FROM reports WHERE target = ? AND status IN ('strike','remove')").bind(report.target).first();
+  if (action === 'suspend' || ((action === 'strike' || action === 'remove') && n >= 2)) work.push(db.prepare('UPDATE users SET suspended = 1 WHERE id = ?').bind(report.target), db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(report.target));
   await db.batch(work);
   return json({ ok: true });
 });

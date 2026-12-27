@@ -28,6 +28,7 @@ const show = (...kids) => app.replaceChildren(...kids.flat());
 const names = { do: 'Do', talk: 'Talk', hang: 'Hang' };
 
 const report = what => run(async () => { const reason = prompt('What is wrong? A moderator will read this.'); if (reason) { await api('/report', 'POST', { ...what, reason }); say('Report sent'); } });
+const flirting = what => el('button', { class: 'link', onclick: run(async e => { const button = e.target; await api('/report', 'POST', { ...what, reason: 'Flirting or romantic approach' }); button.textContent = 'Reported. Thank you.'; button.disabled = true; }) }, 'This is flirting');
 const block = id => run(async () => { if (confirm('Block this person? You will not see each other again.')) { await api('/block', 'POST', { user: id }); say('Blocked'); location.hash = '#/'; route(); } });
 
 function requestForm(to, ad) {
@@ -44,11 +45,11 @@ function adCard(a, reload) {
     el('p', { class: 'mute' }, a.name, a.tags ? ' · ' + a.tags.split(',').join(', ') : ''),
     a.mine
       ? el('button', { class: 'ghost', onclick: run(async () => { await api('/ads/' + a.id, 'DELETE'); await reload(); }) }, 'End this ask')
-      : [requestForm(a.user_id, a.id), el('div', { class: 'row' }, el('button', { class: 'link', onclick: report({ ad: a.id }) }, 'Report'), el('button', { class: 'link', onclick: block(a.user_id) }, 'Block'))]);
+      : [requestForm(a.user_id, a.id), el('div', { class: 'row' }, el('button', { class: 'link', onclick: report({ ad: a.id }) }, 'Report'), flirting({ ad: a.id }), el('button', { class: 'link', onclick: block(a.user_id) }, 'Block'))]);
 }
 function personCard(p) {
   return el('article', { class: 'card' }, el('h2', {}, p.name), el('p', { class: 'mute' }, [p.area, p.interests.split(',').join(', ')].filter(Boolean).join(' · ')), p.about && el('p', {}, p.about),
-    requestForm(p.user_id), el('div', { class: 'row' }, el('button', { class: 'link', onclick: report({ user: p.user_id }) }, 'Report'), el('button', { class: 'link', onclick: block(p.user_id) }, 'Block')));
+    requestForm(p.user_id), el('div', { class: 'row' }, el('button', { class: 'link', onclick: report({ user: p.user_id }) }, 'Report'), flirting({ user: p.user_id }), el('button', { class: 'link', onclick: block(p.user_id) }, 'Block')));
 }
 
 const views = {
@@ -56,13 +57,13 @@ const views = {
     app.className = 'narrow';
     let login = false;
     const draw = () => show(
-      el('h1', {}, 'Find your kind of person.'),
-      el('p', { class: 'mute' }, 'One-to-one, platonic connections. Pick a name. Your email is never shown.'),
+      el('h1', {}, 'Meet people. Nobody’s hitting on you.'),
+      el('p', { class: 'mute' }, 'Find your kind of person, one to one. No dating, no flirting. Your email is never shown.'),
       form(async d => { await api(login ? '/login' : '/register', 'POST', d); me = await api('/me'); location.hash = login ? '#/' : '#/me'; },
         !login && field('Display name', 'name', { required: true, minlength: 3, maxlength: 30, autocomplete: 'nickname' }),
         field('Email', 'email', { type: 'email', required: true, autocomplete: 'email' }),
         field('Password', 'password', { type: 'password', required: true, minlength: login ? 1 : 10, autocomplete: login ? 'current-password' : 'new-password' }),
-        !login && check("I'm 18 or older", 'adult', false),
+        !login && check("I'm 18 or older, and I won't use this to flirt, date or sell sex", 'adult', false),
         el('button', {}, login ? 'Sign in' : 'Create account')),
       el('button', { class: 'link', onclick: () => { login = !login; draw(); } }, login ? 'New here? Create an account' : 'Already joined? Sign in'));
     draw();
@@ -106,7 +107,7 @@ const views = {
       el('h2', {}, r.name), r.ad && el('p', { class: 'mute' }, r.ad), el('p', {}, r.note),
       r.status === 'accepted' ? el('a', { href: '#/chat/' + r.id }, 'Open chat')
         : r.incoming && r.status === 'pending' ? [el('div', { class: 'row' }, el('button', { class: 'ghost grow', onclick: answer(r, 'decline') }, 'Decline'), el('button', { class: 'grow', onclick: answer(r, 'accept') }, 'Accept')),
-          el('div', { class: 'row' }, el('button', { class: 'link', onclick: report({ request: r.id }) }, 'Report'), el('button', { class: 'link', onclick: block(r.other) }, 'Block'))]
+          el('div', { class: 'row' }, el('button', { class: 'link', onclick: report({ request: r.id }) }, 'Report'), flirting({ request: r.id }), el('button', { class: 'link', onclick: block(r.other) }, 'Block'))]
         : el('p', { class: 'mute' }, r.incoming ? 'Declined' : 'Waiting for a reply'))) : el('p', {}, 'No requests yet.'));
   },
   async chat(id) {
@@ -119,7 +120,7 @@ const views = {
       if (key === last) return;
       last = key;
       head.replaceChildren(el('h1', {}, t.name), el('button', { class: 'link', onclick: block(t.other) }, 'Block'));
-      log.replaceChildren(...messages.map(m => el('div', { class: m.mine ? 'bubble mine' : 'bubble' }, m.body, !m.mine && el('button', { class: 'link', onclick: report({ message: m.id }) }, 'Report'))));
+      log.replaceChildren(...messages.map(m => el('div', { class: m.mine ? 'bubble mine' : 'bubble' }, m.body, !m.mine && [el('button', { class: 'link', onclick: report({ message: m.id }) }, 'Report'), flirting({ message: m.id })])));
       met.replaceChildren(...(t.met_both ? [el('strong', {}, 'You both confirmed you connected.')]
         : t.met_me ? [el('p', {}, 'Saved. It counts once they confirm too.')]
         : [el('strong', {}, 'Did you two meet or talk properly?'), el('button', { class: 'ghost', onclick: run(async () => { await api(`/chats/${id}/met`, 'POST'); await load(); }) }, 'Yes, we did')]));
@@ -151,8 +152,8 @@ const views = {
     show(el('h1', {}, 'Moderation'),
       el('div', { class: 'grid' }, Object.entries(stats).map(([k, v]) => el('div', { class: 'card' }, el('span', { class: 'mute' }, k.replace('_', ' ')), el('h2', {}, String(v))))),
       reports.length ? reports.map(r => { const note = el('input', { 'aria-label': 'Reason for action', placeholder: 'Reason for action' });
-        return el('article', { class: 'card' }, el('h2', {}, r.reason), el('p', { class: 'mute' }, r.target || 'deleted account'), el('p', { style: null }, r.content), note,
-          el('div', { class: 'row' }, el('button', { class: 'ghost', onclick: act(r, 'dismiss', note) }, 'Dismiss'), r.ad_id && el('button', { class: 'ghost', onclick: act(r, 'remove', note) }, 'Remove ask'), el('button', { class: 'danger', onclick: act(r, 'suspend', note) }, 'Suspend account'))); })
+        return el('article', { class: 'card' }, el('h2', {}, r.reason), el('p', { class: 'mute' }, `${r.target || 'deleted account'} · ${r.strikes} earlier strikes`), el('p', { style: null }, r.content), note,
+          el('div', { class: 'row' }, el('button', { class: 'ghost', onclick: act(r, 'dismiss', note) }, 'Dismiss'), el('button', { class: 'ghost', onclick: act(r, 'strike', note) }, 'Add strike'), r.ad_id && el('button', { class: 'ghost', onclick: act(r, 'remove', note) }, 'Remove ask'), el('button', { class: 'danger', onclick: act(r, 'suspend', note) }, 'Suspend account'))); })
         : el('p', {}, 'Queue is clear.'));
   },
 };

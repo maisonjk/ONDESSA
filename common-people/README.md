@@ -25,6 +25,10 @@ Make yourself a moderator after you register:
 npx wrangler d1 execute common-people --remote --command "UPDATE users SET is_admin = 1 WHERE email = 'you@example.com'"
 ```
 
+## Platonic only
+
+Romantic or sexual wording is refused in asks, profiles and request notes (obvious phrases only). Every ask, profile, request and message has a one-tap "This is flirting" report. Those reports go to the top of the queue, and a third strike suspends the account.
+
 ## Not built yet (before a public launch)
 
 - Email verification, password reset and email notifications (needs an email provider).
