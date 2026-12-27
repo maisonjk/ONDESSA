@@ -1,5 +1,5 @@
 const app = document.getElementById('app'), nav = document.getElementById('nav'), toast = document.getElementById('toast');
-let me = null, poll = null;
+let me = null;
 
 // All user text goes in as text nodes, never as HTML.
 function el(tag, attrs = {}, ...kids) {
@@ -33,8 +33,9 @@ const block = id => run(async () => { if (confirm('Block this person? You will n
 
 function requestForm(to, ad) {
   return el('details', {}, el('summary', { class: 'btn', style: null }, 'Send a request'),
-    form(async (d, f) => { await api('/requests', 'POST', { to, ad, note: d.note }); f.parentElement.replaceWith(el('p', { class: 'pill hang' }, 'Request sent')); },
+    form(async (d, f) => { await api('/requests', 'POST', { to, ad, note: d.note, contact: d.contact }); f.parentElement.replaceWith(el('p', { class: 'pill hang' }, 'Request sent')); },
       field('Why would you be a good match?', 'note', { rows: 3, required: true, minlength: 10, maxlength: 500 }),
+      field('How can they reach you? Shared only if they accept.', 'contact', { required: true, minlength: 3, maxlength: 100, placeholder: 'e.g. Signal or Instagram handle' }),
       el('p', { class: 'mute' }, 'You contact people at your own risk. We do not run background checks.'),
       el('button', {}, 'Send')));
 }
@@ -105,33 +106,26 @@ const views = {
   async inbox() {
     app.className = 'narrow';
     const rows = await api('/requests');
-    const answer = (r, a) => run(async () => { await api(`/requests/${r.id}/${a}`, 'POST'); await route(); });
-    show(el('h1', {}, 'Inbox'), rows.length ? rows.map(r => el('article', { class: 'card' },
+    const act = (r, a, body) => run(async () => { await api(`/requests/${r.id}/${a}`, 'POST', body); await route(); });
+    const safety = (what) => el('div', { class: 'row' }, el('button', { class: 'link', onclick: report(what) }, 'Report'), flirting(what));
+    const card = r => el('article', { class: 'card' },
       el('h2', {}, r.name), r.ad && el('p', { class: 'mute' }, r.ad), el('p', {}, r.note),
-      r.status === 'accepted' ? el('a', { href: '#/chat/' + r.id }, 'Open chat')
-        : r.incoming && r.status === 'pending' ? [el('p', { class: 'mute' }, 'Accepting is your choice and at your own risk.'), el('div', { class: 'row' }, el('button', { class: 'ghost grow', onclick: answer(r, 'decline') }, 'Decline'), el('button', { class: 'grow', onclick: answer(r, 'accept') }, 'Accept')),
-          el('div', { class: 'row' }, el('button', { class: 'link', onclick: report({ request: r.id }) }, 'Report'), flirting({ request: r.id }), el('button', { class: 'link', onclick: block(r.other) }, 'Block'))]
-        : el('p', { class: 'mute' }, r.incoming ? 'Declined' : 'Waiting for a reply'))) : el('p', {}, 'No requests yet.'));
-  },
-  async chat(id) {
-    app.className = 'narrow';
-    const log = el('div', { style: null, class: 'log' }), head = el('div', { class: 'row' }), met = el('div', { class: 'card' });
-    let last = '';
-    const load = async () => {
-      const { thread: t, messages } = await api('/chats/' + id);
-      const key = JSON.stringify([t, messages.length, messages.at(-1)?.id]);
-      if (key === last) return;
-      last = key;
-      head.replaceChildren(el('h1', {}, t.name), el('button', { class: 'link', onclick: block(t.other) }, 'Block'));
-      log.replaceChildren(...messages.map(m => el('div', { class: m.mine ? 'bubble mine' : 'bubble' }, m.body, !m.mine && [el('button', { class: 'link', onclick: report({ message: m.id }) }, 'Report'), flirting({ message: m.id })])));
-      met.replaceChildren(...(t.met_both ? [el('strong', {}, 'You both confirmed you connected.')]
-        : t.met_me ? [el('p', {}, 'Saved. It counts once they confirm too.')]
-        : [el('strong', {}, 'Did you two meet or talk properly?'), el('button', { class: 'ghost', onclick: run(async () => { await api(`/chats/${id}/met`, 'POST'); await load(); }) }, 'Yes, we did')]));
-    };
-    show(head, el('p', { class: 'mute' }, 'First meetup? Pick a public place and tell someone you trust.'), log,
-      form(async (d, f) => { await api('/chats/' + id, 'POST', d); f.reset(); await load(); }, el('div', { class: 'row' }, el('input', { class: 'grow', name: 'body', 'aria-label': 'Message', required: true, maxlength: 2000, autocomplete: 'off' }), el('button', {}, 'Send'))), met);
-    await load();
-    poll = setInterval(() => load().catch(() => {}), 5000);
+      r.status === 'accepted' ? [
+        el('p', { class: 'pill hang' }, `Reach ${r.name}: ${r.contact}`),
+        r.met_both ? el('p', {}, 'You both confirmed you connected.')
+          : r.met_me ? el('p', { class: 'mute' }, 'Saved. It counts once they confirm too.')
+          : el('button', { class: 'ghost', onclick: act(r, 'met') }, 'We met or talked'),
+        safety(r.incoming ? { request: r.id } : { user: r.other })]
+      : r.incoming && r.status === 'pending' ? [
+        form(async d => { await api(`/requests/${r.id}/accept`, 'POST', d); await route(); },
+          field('How can they reach you?', 'contact', { required: true, minlength: 3, maxlength: 100, placeholder: 'e.g. Signal or Instagram handle' }),
+          el('p', { class: 'mute' }, 'Accepting is your choice and at your own risk. Meet in public first.'),
+          el('button', {}, 'Accept and swap contacts')),
+        el('button', { class: 'ghost', onclick: act(r, 'decline') }, 'Decline'),
+        safety({ request: r.id })]
+      : el('p', { class: 'mute' }, r.incoming ? 'Declined' : 'Waiting for a reply'),
+      el('button', { class: 'link', onclick: block(r.other) }, 'Block'));
+    show(el('h1', {}, 'Inbox'), rows.length ? rows.map(card) : el('p', {}, 'No requests yet.'));
   },
   async me() {
     app.className = 'narrow';
@@ -147,7 +141,7 @@ const views = {
         el('button', {}, 'Save profile')),
       me.admin && el('a', { href: '#/admin' }, 'Moderation'),
       el('button', { class: 'ghost', onclick: run(async () => { await api('/logout', 'POST'); me = null; location.hash = '#/join'; }) }, 'Sign out'),
-      el('button', { class: 'link', onclick: run(async () => { if (confirm('Delete your account, asks and messages? This cannot be undone.')) { await api('/me', 'DELETE'); me = null; location.hash = '#/join'; } }) }, 'Delete account'));
+      el('button', { class: 'link', onclick: run(async () => { if (confirm('Delete your account, asks and requests? This cannot be undone.')) { await api('/me', 'DELETE'); me = null; location.hash = '#/join'; } }) }, 'Delete account'));
   },
   async admin() {
     const { reports, stats } = await api('/admin/reports');
@@ -162,7 +156,6 @@ const views = {
 };
 
 async function route() {
-  clearInterval(poll);
   app.className = '';
   let [, page = '', id] = location.hash.split('/');
   if (!me && page !== 'join') { try { me = await api('/me'); } catch { page = 'join'; } }

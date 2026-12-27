@@ -21,10 +21,6 @@ form{display:flex;flex-direction:column;gap:14px}
 .card{background:#fff;border:1px solid #E2E5DE;border-radius:20px;padding:20px;display:flex;flex-direction:column;gap:12px;overflow-wrap:anywhere}
 .pill{border-radius:99px;padding:4px 12px;font-size:13px;font-weight:700;background:#E9ECE5} .do{background:#FFD9C2} .talk{background:#D3E0FF} .hang{background:#E0F4A6}
 .mute{color:var(--mute);font-size:14px}
-.bubble{max-width:80%;align-self:flex-start;background:#fff;border-radius:18px;padding:11px 15px;overflow-wrap:anywhere;white-space:pre-wrap}
-.bubble.mine{align-self:flex-end;background:var(--green);color:#fff}
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:12px;padding:10px 16px;z-index:3;max-width:90vw} #toast:empty{display:none}
-.log{display:flex;flex-direction:column;gap:10px}
-.bubble button{display:block;min-height:24px;font-size:12px}
 summary.btn{display:flex;align-items:center;justify-content:center;list-style:none;margin-bottom:10px}
 .card p{white-space:pre-wrap}

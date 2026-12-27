@@ -27,7 +27,11 @@ npx wrangler d1 execute common-people --remote --command "UPDATE users SET is_ad
 
 ## Platonic only
 
-Romantic or sexual wording is refused in asks, profiles and request notes (obvious phrases only). Every ask, profile, request and message has a one-tap "This is flirting" report. Those reports go to the top of the queue, and a third strike suspends the account.
+Romantic or sexual wording is refused in asks, profiles and request notes (obvious phrases only). Every ask, profile and request has a one-tap "This is flirting" report. Those reports go to the top of the queue, and a third strike suspends the account.
+
+## Connect only
+
+There is no in-app chat. A sender attaches a contact handle to a request, the recipient adds theirs to accept, and only then does each see the other's. Declining erases the sender's handle. Blocking cannot take back a handle already shared.
 
 ## Own risk
 

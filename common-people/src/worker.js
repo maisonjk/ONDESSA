@@ -149,6 +149,7 @@ on('POST', '/requests', async ({ db, user, body }) => {
   const to = text(body.to, 40, 'Recipient', 1);
   if (to === user.id) fail(400, 'That is you');
   platonic(note);
+  const contact = text(body.contact, 100, 'How to reach you', 3);
   const target = await db.prepare(`SELECT p.open_requests, p.discoverable FROM profiles p JOIN users u ON u.id = p.user_id WHERE p.user_id = ?2 AND u.suspended = 0 AND ${notBlocked('p.user_id')}`).bind(user.id, to).first();
   if (!target || !target.open_requests) fail(403, 'This person is not taking requests');
   let adId = null;
@@ -158,8 +159,8 @@ on('POST', '/requests', async ({ db, user, body }) => {
     adId = ad.id;
   } else if (!target.discoverable) fail(403, 'This person is not taking requests');
   try {
-    await db.prepare('INSERT INTO requests (id, from_id, to_id, ad_id, note, created) SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS (SELECT 1 FROM requests WHERE from_id = ?3 AND to_id = ?2)')
-      .bind(random(12), user.id, to, adId, note, Date.now()).run().then(r => { if (!r.meta.changes) fail(409, 'They already sent you a request. Check your inbox.'); });
+    await db.prepare('INSERT INTO requests (id, from_id, to_id, ad_id, note, created, from_contact) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS (SELECT 1 FROM requests WHERE from_id = ?3 AND to_id = ?2)')
+      .bind(random(12), user.id, to, adId, note, Date.now(), contact).run().then(r => { if (!r.meta.changes) fail(409, 'They already sent you a request. Check your inbox.'); });
   } catch (e) {
     if (String(e).includes('UNIQUE')) fail(409, 'You already sent this person a request');
     throw e;
@@ -167,7 +168,7 @@ on('POST', '/requests', async ({ db, user, body }) => {
   return json({ ok: true }, 201);
 });
 
-const THREAD = `SELECT r.id, r.note, r.status, r.to_id = ?1 incoming, p.name, p.user_id other, a.title ad, CASE WHEN r.from_id = ?1 THEN r.met_from ELSE r.met_to END met_me, r.met_from AND r.met_to met_both
+const THREAD = `SELECT r.id, r.note, r.status, r.to_id = ?1 incoming, p.name, p.user_id other, a.title ad, CASE WHEN r.status = 'accepted' THEN CASE WHEN r.from_id = ?1 THEN r.to_contact ELSE r.from_contact END END contact, CASE WHEN r.from_id = ?1 THEN r.met_from ELSE r.met_to END met_me, r.met_from AND r.met_to met_both
   FROM requests r JOIN profiles p ON p.user_id = CASE WHEN r.from_id = ?1 THEN r.to_id ELSE r.from_id END JOIN users u ON u.id = p.user_id LEFT JOIN ads a ON a.id = r.ad_id
   WHERE (r.from_id = ?1 OR r.to_id = ?1) AND u.suspended = 0 AND ${notBlocked('p.user_id')}`;
 const thread = async (db, user, id) => (await db.prepare(`${THREAD} AND r.id = ?2`).bind(user.id, id).first()) || fail(404, 'Not found');
@@ -178,35 +179,23 @@ on('GET', '/requests', async ({ db, user }) => {
   return json(results.map(r => (!r.incoming && r.status === 'declined' ? { ...r, status: 'pending' } : r)));
 });
 
-on('POST', '/requests/:id/:answer', async ({ db, user, params }) => {
+on('POST', '/requests/:id/:answer', async ({ db, user, params, body }) => {
   const [id, answer] = params;
+  if (answer === 'met') return markMet({ db, user, params });
   if (!['accept', 'decline'].includes(answer)) fail(404, 'Not found');
   const t = await thread(db, user, id);
   if (!t.incoming || t.status !== 'pending') fail(403, 'Not allowed');
-  await db.prepare('UPDATE requests SET status = ? WHERE id = ?').bind(answer === 'accept' ? 'accepted' : 'declined', id).run();
+  if (answer === 'accept') await db.prepare("UPDATE requests SET status = 'accepted', to_contact = ? WHERE id = ?").bind(text(body.contact, 100, 'How to reach you', 3), id).run();
+  else await db.prepare("UPDATE requests SET status = 'declined', from_contact = '' WHERE id = ?").bind(id).run();
   return json({ ok: true });
 });
 
-const open = async (db, user, id) => { const t = await thread(db, user, id); if (t.status !== 'accepted') fail(403, 'Not connected yet'); return t; };
-
-on('GET', '/chats/:id', async ({ db, user, params }) => {
-  const t = await open(db, user, params[0]);
-  const { results } = await db.prepare('SELECT id, body, sender_id = ?1 mine FROM messages WHERE request_id = ?2 ORDER BY id DESC LIMIT 200').bind(user.id, t.id).all();
-  return json({ thread: t, messages: results.reverse() });
-});
-
-on('POST', '/chats/:id', async ({ db, user, params, body }) => {
-  const t = await open(db, user, params[0]);
-  await throttle(db, `msg:${user.id}`, 60, 60e3);
-  await db.prepare('INSERT INTO messages (request_id, sender_id, body, created) VALUES (?,?,?,?)').bind(t.id, user.id, text(body.body, 2000, 'Message', 1), Date.now()).run();
-  return json({ ok: true }, 201);
-});
-
-on('POST', '/chats/:id/met', async ({ db, user, params }) => {
-  const t = await open(db, user, params[0]);
+async function markMet({ db, user, params }) {
+  const t = await thread(db, user, params[0]);
+  if (t.status !== 'accepted') fail(403, 'Not connected yet');
   await db.prepare(`UPDATE requests SET ${t.incoming ? 'met_to' : 'met_from'} = 1 WHERE id = ?`).bind(t.id).run();
   return json({ ok: true });
-});
+}
 
 on('POST', '/block', async ({ db, user, body }) => {
   const target = text(body.user, 40, 'User', 1);
@@ -224,9 +213,6 @@ on('POST', '/report', async ({ db, user, body }) => {
   if (body.ad) {
     const a = await db.prepare('SELECT * FROM ads WHERE id = ?').bind(String(body.ad)).first() || fail(404, 'Not found');
     [target, content, adId] = [a.user_id, `Ask: ${a.title}\n${a.body}`, a.id];
-  } else if (body.message) {
-    const m = await db.prepare('SELECT m.body, m.sender_id FROM messages m JOIN requests r ON r.id = m.request_id WHERE m.id = ?1 AND (r.from_id = ?2 OR r.to_id = ?2)').bind(+body.message, user.id).first() || fail(404, 'Not found');
-    [target, content] = [m.sender_id, `Message: ${m.body}`];
   } else if (body.request) {
     const t = await thread(db, user, String(body.request));
     if (!t.incoming) fail(403, 'Not allowed');
