@@ -1,0 +1,51 @@
+// Run against `npm run dev` on a fresh local database.
+import assert from 'node:assert/strict';
+import { execSync } from 'node:child_process';
+const base = process.env.BASE || 'http://localhost:8787';
+const run = Math.random().toString(36).slice(2, 7);
+function client() {
+  let cookie = '';
+  return async (path, method = 'GET', body, origin = base) => {
+    const res = await fetch(base + '/api' + path, { method, headers: { cookie, origin, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+    cookie = res.headers.get('set-cookie')?.split(';')[0] ?? cookie;
+    return { status: res.status, data: await res.json() };
+  };
+}
+const [ana, ben, eve] = [client(), client(), client()];
+const join = (c, who) => c('/register', 'POST', { name: `${who}_${run}`, email: `${who}_${run}@example.com`, password: 'long-password-1', adult: true });
+let r;
+assert.equal((await ana('/ads')).status, 401, 'signed-out browsing is refused');
+assert.equal((await ana('/register', 'POST', { name: 'kid', email: 'k@example.com', password: 'long-password-1', adult: false })).status, 400, 'age gate');
+for (const [c, who] of [[ana, 'ana'], [ben, 'ben'], [eve, 'eve']]) assert.equal((await join(c, who)).status, 201);
+assert.equal((await ana('/ads', 'POST', { intent: 'do', title: 'I want to play chess' }, 'https://evil.example')).status, 403, 'cross-site write is refused');
+const ad = (await ana('/ads', 'POST', { intent: 'do', title: `I want to play chess ${run}`, area: 'Echo Park', tags: 'chess' })).data.id;
+r = await ben(`/ads?q=${run}&area=echo`);
+assert.equal(r.data.length, 1, 'ad is discoverable');
+assert.ok(!JSON.stringify(r.data).includes('@example.com'), 'no email in public data');
+const anaId = r.data[0].user_id;
+assert.equal((await ben('/requests', 'POST', { to: anaId, ad, note: 'I would like a game on Sunday' })).status, 201);
+assert.equal((await ben('/requests', 'POST', { to: anaId, ad, note: 'I would like a game on Sunday' })).status, 409, 'no repeat requests');
+const id = (await ana('/requests')).data[0].id;
+assert.equal((await ben(`/chats/${id}`)).status, 403, 'no chat before acceptance');
+assert.equal((await ben(`/requests/${id}/accept`, 'POST')).status, 403, 'sender cannot accept');
+assert.equal((await ana(`/requests/${id}/accept`, 'POST')).status, 200);
+assert.equal((await ben(`/chats/${id}`, 'POST', { body: 'Sunday at 10?' })).status, 201);
+assert.equal((await ana(`/chats/${id}`)).data.messages.length, 1);
+assert.equal((await eve(`/chats/${id}`)).status, 404, 'outsiders cannot read a chat');
+const msg = (await ana(`/chats/${id}`)).data.messages[0].id;
+assert.equal((await eve('/report', 'POST', { message: msg, reason: 'snoop' })).status, 404, 'outsiders cannot report a private message');
+await ana(`/chats/${id}/met`, 'POST'); await ben(`/chats/${id}/met`, 'POST');
+assert.equal((await ana(`/chats/${id}`)).data.thread.met_both, 1);
+assert.equal((await eve('/admin/reports')).status, 404, 'admin is hidden from users');
+assert.equal((await ana('/report', 'POST', { message: msg, reason: 'testing moderation' })).status, 201);
+execSync(`npx wrangler d1 execute common-people --local --command "UPDATE users SET is_admin = 1 WHERE email = 'eve_${run}@example.com'"`, { stdio: 'ignore' });
+r = await eve('/admin/reports');
+const rep = r.data.reports.find(x => x.target === `ben_${run}`);
+assert.equal(rep.content, 'Message: Sunday at 10?');
+assert.equal((await eve(`/admin/reports/${rep.id}`, 'POST', { action: 'suspend', note: 'test suspension' })).status, 200);
+assert.equal((await ben('/me')).status, 401, 'suspended account is signed out');
+assert.equal((await eve('/block', 'POST', { user: anaId })).status, 200);
+assert.equal((await eve(`/ads?q=${run}`)).data.length, 0, 'blocked asks are hidden');
+assert.equal((await ana('/me', 'DELETE')).status, 200);
+assert.equal((await ana('/me')).status, 401, 'deleted account is gone');
+console.log('All end-to-end checks passed');

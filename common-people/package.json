@@ -1,0 +1,12 @@
+{
+  "name": "common-people",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "db:local": "wrangler d1 execute common-people --local --file=schema.sql",
+    "dev": "wrangler dev",
+    "test": "node test/e2e.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": { "wrangler": "^4" }
+}
